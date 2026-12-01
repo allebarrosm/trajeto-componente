@@ -132,25 +132,20 @@ TrajetoFilterFields(
 
 ## Dependência
 
-Hoje os apps apontam para o pacote local:
-
-```yaml
-trajeto:
-  path: ../trajeto
-```
-
-Quando o repositório `trajeto-componente` for publicado, trocar pelo mesmo
-padrão do `roteiro`/`atendimento`:
+Consumido por Git com o commit fixado, no mesmo padrão do `roteiro` e do
+`atendimento` (Gestão e BackOffice já estão assim):
 
 ```yaml
 trajeto:
   git:
     url: https://github.com/allebarrosm/trajeto-componente
-    ref: <commit>
+    ref: 1b62e4dc153fe0544d3e2b39a8bf17856513fae5
 ```
 
-O pacote usa o **mesmo ref do `roteiro`** que os apps, então não precisa de
-`dependency_overrides`.
+Para atualizar, troque o `ref` e rode `flutter pub get`. O pacote usa o
+**mesmo ref do `roteiro`** que os apps, então não precisa de
+`dependency_overrides`. Para desenvolver junto, use um `pubspec_overrides.yaml`
+com `trajeto: {path: ../trajeto}`.
 
 ## Decisões
 
