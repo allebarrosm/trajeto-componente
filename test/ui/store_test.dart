@@ -18,6 +18,11 @@ class _FakeIcons extends TrajetoMarkerFactory {
   Future<BitmapDescriptor> get realTime async => BitmapDescriptor.defaultMarker;
   @override
   Future<BitmapDescriptor> get stop async => BitmapDescriptor.defaultMarker;
+  @override
+  Future<List<BitmapDescriptor>> get realTimeHighlight async => [
+        for (var i = 0; i < 4; i++)
+          BitmapDescriptor.defaultMarkerWithHue(i * 30.0),
+      ];
 }
 
 /// Ponto [i] numa reta para leste, 500 m e 1 min de distância entre eles.
@@ -247,10 +252,98 @@ void main() {
       await store.refreshRealTime();
 
       expect(store.markers.single.markerId, id);
-      expect(store.markers.single.position.latitude, -23.6);
       expect(store.titles.single.id, titleId);
       expect(store.fitVersion, 1);
       expect(store.refreshing, isFalse);
+
+      // Desliza até a posição nova.
+      await Future<void>.delayed(
+          store.slideDuration + const Duration(milliseconds: 150));
+      expect(store.markers.single.position.latitude, closeTo(-23.6, 1e-9));
+      expect(store.titles.single.latLng.latitude, closeTo(-23.6, 1e-9));
+    });
+
+    group('mudança de posição', () {
+      setUp(() {
+        store = TrajetoStore(
+          repository: TrajetoRepository(api),
+          markerFactory: _FakeIcons(),
+          preloadIcons: false,
+          slideDuration: const Duration(milliseconds: 400),
+          highlightDuration: const Duration(milliseconds: 900),
+        );
+      });
+
+      Marker pino() => store.markers.single;
+
+      test('o pino desliza (não pula) e termina na posição nova', () async {
+        api.ultimas = [ponto(1, '08:00:00', cod: '1', lat: '-23,5')];
+        await store.loadRealTime();
+        api.ultimas = [ponto(1, '08:01:00', cod: '1', lat: '-23,6')];
+        await store.refreshRealTime();
+
+        expect(pino().position.latitude, closeTo(-23.5, 1e-6));
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        final meio = pino().position.latitude;
+        expect(meio, lessThan(-23.5));
+        expect(meio, greaterThan(-23.6));
+
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        expect(pino().position.latitude, closeTo(-23.6, 1e-9));
+      });
+
+      test('quem mudou de lugar pulsa por um tempo e depois volta ao normal',
+          () async {
+        api.ultimas = [
+          ponto(1, '08:00:00', cod: '1', lat: '-23,5'),
+          ponto(2, '08:00:00', cod: '2', lat: '-23,7'),
+        ];
+        await store.loadRealTime();
+        // Primeira plotagem: ninguém pulsa.
+        expect(store.markers.map((m) => m.zIndexInt), everyElement(isNot(3)));
+
+        api.ultimas = [
+          ponto(1, '08:01:00', cod: '1', lat: '-23,6'),
+          ponto(2, '08:01:00', cod: '2', lat: '-23,7'), // parado
+        ];
+        await store.refreshRealTime();
+        Marker de(String cod) =>
+            store.markers.singleWhere((m) => m.markerId.value == 'agora_$cod');
+        expect(de('1').zIndexInt, 3);
+        expect(de('1').anchor, TrajetoMarkerFactory.highlightAnchor);
+        expect(de('2').zIndexInt, isNot(3));
+        expect(de('2').anchor, const Offset(0.5, 1));
+
+        await Future<void>.delayed(const Duration(milliseconds: 1100));
+        expect(de('1').zIndexInt, isNot(3));
+        expect(de('1').anchor, const Offset(0.5, 1));
+      });
+
+      test('ruído de poucos metros não anima', () async {
+        api.ultimas = [ponto(1, '08:00:00', cod: '1', lat: '-23,5')];
+        await store.loadRealTime();
+        api.ultimas = [ponto(1, '08:01:00', cod: '1', lat: '-23,50001')];
+        await store.refreshRealTime();
+        expect(pino().zIndexInt, isNot(3));
+        expect(pino().anchor, const Offset(0.5, 1));
+        expect(pino().position.latitude, closeTo(-23.50001, 1e-9));
+      });
+
+      test('sair do tempo real para a animação', () async {
+        api.ultimas = [ponto(1, '08:00:00', cod: '1', lat: '-23,5')];
+        await store.loadRealTime();
+        api.ultimas = [ponto(1, '08:01:00', cod: '1', lat: '-23,6')];
+        await store.refreshRealTime();
+        api.trajeto = [andando(0), andando(1)];
+        store.setFiltro(filtro);
+        await store.load();
+        final antes = store.markers;
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect(store.markers, same(antes));
+        expect(
+            store.markers.any((m) => m.markerId.value.startsWith('agora_')),
+            isFalse);
+      });
     });
 
     test('falha na atualização mantém as posições na tela', () async {

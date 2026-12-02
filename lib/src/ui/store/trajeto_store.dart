@@ -46,6 +46,8 @@ abstract class TrajetoStoreBase with Store {
     this.titleColor = const Color.fromARGB(255, 7, 66, 154),
     this.autoRefresh = const Duration(seconds: 30),
     this.staleAfter = const Duration(minutes: 30),
+    this.slideDuration = const Duration(milliseconds: 1200),
+    this.highlightDuration = const Duration(seconds: 5),
     bool preloadIcons = true,
     DateTime Function()? clock,
   })  : _repository = repository,
@@ -75,6 +77,20 @@ abstract class TrajetoStoreBase with Store {
   /// Localização mais antiga que isso aparece apagada (sem sinal recente).
   final Duration staleAfter;
 
+  /// Tempo real: quando um representante muda de lugar o pino desliza até a
+  /// posição nova neste tempo (em vez de pular). [Duration.zero] desliga.
+  final Duration slideDuration;
+
+  /// Tempo real: por quanto tempo o pino que mudou de lugar pulsa (onda em
+  /// volta). Com o mapa longe o deslocamento é de poucos pixels; é o
+  /// destaque que mostra quem andou. [Duration.zero] desliga.
+  final Duration highlightDuration;
+
+  /// Abaixo disso (metros) a nova posição é ruído do GPS: não anima.
+  static const double movedThreshold = 5;
+  static const Duration _frame = Duration(milliseconds: 50);
+  static const Duration _pulse = Duration(milliseconds: 1000);
+
   /// Mensagens mostradas ao usuário (públicas para teste e para o app).
   static const String semTrajeto =
       'Representante sem trajeto nesse intervalo...';
@@ -92,6 +108,14 @@ abstract class TrajetoStoreBase with Store {
   Timer? _timer;
   int _viewers = 0;
   final Map<String, int> _titleIds = {};
+
+  /// Pinos do tempo real (por representante) com o estado da animação.
+  final Map<String, _RealTimePin> _pins = {};
+  final Stopwatch _animationClock = Stopwatch()..start();
+  Timer? _animation;
+  String? _lastFrameKey;
+  BitmapDescriptor? _realTimeIcon;
+  List<BitmapDescriptor>? _highlightIcons;
 
   @observable
   TrajetoFiltro filtro = const TrajetoFiltro();
@@ -236,6 +260,8 @@ abstract class TrajetoStoreBase with Store {
       final values = _cacheRealTime(result.value!);
       atualizadoEm = _realTimeCacheAt;
       if (values.isEmpty) {
+        _stopAnimation();
+        _pins.clear();
         runInAction(() {
           pontos.clear();
           markers = <Marker>{};
@@ -298,6 +324,7 @@ abstract class TrajetoStoreBase with Store {
   void dispose() {
     _timer?.cancel();
     _timer = null;
+    _stopAnimation();
   }
 
   void _syncTimer() {
@@ -345,6 +372,8 @@ abstract class TrajetoStoreBase with Store {
   }
 
   void _reset(TrajetoModo value) {
+    _stopAnimation();
+    _pins.clear();
     modo = value;
     selected = null;
     pontos.clear();
@@ -531,47 +560,151 @@ abstract class TrajetoStoreBase with Store {
     required bool fit,
   }) async {
     final icon = await markerFactory.realTime;
+    List<BitmapDescriptor>? highlight;
+    if (highlightDuration > Duration.zero) {
+      try {
+        highlight = await markerFactory.realTimeHighlight;
+        if (highlight.isEmpty) highlight = null;
+      } catch (_) {
+        highlight = null; // sem destaque, o resto funciona
+      }
+    }
     if (request != _request) return;
+    _realTimeIcon = icon;
+    _highlightIcons = highlight;
 
     final now = _clock();
-    final result = <Marker>{};
-    final newTitles = <FloatingMarkerTitleInfo>[];
+    final ms = _animationClock.elapsedMilliseconds;
+    final pins = <String, _RealTimePin>{};
     for (final ponto in values) {
       final key = _agentKey(ponto.codRepres);
       final captured = ponto.dataHoraCaptura;
       final age = captured == null ? null : now.difference(captured);
-      final stale = age != null && age > staleAfter;
       final name = ponto.nome?.trim();
       final label = name == null || name.isEmpty ? ponto.codRepres : name;
+      final to = _latLng(ponto);
 
-      // Id estável por representante: o mapa só move o pino, não recria.
-      result.add(_marker(
-        ponto,
-        id: 'agora_$key',
-        icon: icon,
-        zIndex: stale ? 1 : 2,
-        anchor: const Offset(0.5, 1),
-        alpha: stale ? 0.5 : 1,
+      final pin = _RealTimePin(
+        key: key,
+        ponto: ponto,
+        label: label,
         title: captured == null ? label : '$label • ${_dateTime(ponto)}',
         snippet: age == null ? null : _age(age),
-      ));
-      newTitles.add(FloatingMarkerTitleInfo(
-        id: _titleIds.putIfAbsent(key, () => _titleIds.length),
-        title: label,
-        color: titleColor,
-        latLng: ll.LatLng(ponto.latitude, ponto.longitude),
-      ));
+        stale: age != null && age > staleAfter,
+        titleId: _titleIds.putIfAbsent(key, () => _titleIds.length),
+        from: to,
+        to: to,
+      );
+      final old = _pins[key];
+      if (old != null) {
+        // Continua de onde o pino está agora (pode estar no meio do deslize).
+        final current = old.positionAt(ms, slideDuration);
+        if (_distance(current, to) >= movedThreshold) {
+          pin
+            ..from = current
+            ..startMs = ms
+            ..highlightUntilMs = ms + highlightDuration.inMilliseconds;
+        } else {
+          pin
+            ..from = old.from
+            ..startMs = old.startMs
+            ..highlightUntilMs = old.highlightUntilMs;
+        }
+      }
+      pins[key] = pin;
     }
+    _pins
+      ..clear()
+      ..addAll(pins);
 
     runInAction(() {
       pontos
         ..clear()
         ..addAll(values);
-      markers = result;
-      titles = newTitles;
+      _drawPins(ms);
       if (fit) fitVersion++;
     });
+    _syncAnimation();
   }
+
+  /// Monta pinos e títulos no instante [ms] da animação.
+  void _drawPins(int ms) {
+    final icon = _realTimeIcon;
+    if (icon == null) return;
+    final highlight = _highlightIcons;
+    final result = <Marker>{};
+    final newTitles = <FloatingMarkerTitleInfo>[];
+    for (final pin in _pins.values) {
+      final position = pin.positionAt(ms, slideDuration);
+      final frame = highlight == null ? null : pin.frameAt(ms, highlight.length);
+      result.add(_marker(
+        pin.ponto,
+        id: 'agora_${pin.key}',
+        position: position,
+        icon: frame == null ? icon : highlight![frame],
+        // Quem acabou de andar fica por cima dos outros.
+        zIndex: frame != null ? 3 : (pin.stale ? 1 : 2),
+        anchor: frame == null
+            ? const Offset(0.5, 1)
+            : TrajetoMarkerFactory.highlightAnchor,
+        alpha: pin.stale && frame == null ? 0.5 : 1,
+        title: pin.title,
+        snippet: pin.snippet,
+      ));
+      newTitles.add(FloatingMarkerTitleInfo(
+        id: pin.titleId,
+        title: pin.label,
+        color: titleColor,
+        latLng: ll.LatLng(position.latitude, position.longitude),
+      ));
+    }
+    markers = result;
+    titles = newTitles;
+    _lastFrameKey = _frameKey(ms);
+  }
+
+  /// Muda só quando algum pino mudou de quadro (evita redesenhar à toa
+  /// enquanto o destaque pulsa).
+  String _frameKey(int ms) {
+    final n = _highlightIcons?.length ?? 0;
+    final b = StringBuffer();
+    for (final pin in _pins.values) {
+      if (pin.slidingAt(ms, slideDuration)) return 'slide@$ms';
+      b
+        ..write(pin.frameAt(ms, n) ?? '-')
+        ..write(',');
+    }
+    return b.toString();
+  }
+
+  bool _animatingAt(int ms) => _pins.values.any((p) =>
+      p.slidingAt(ms, slideDuration) || p.highlightUntilMs > ms);
+
+  void _syncAnimation() {
+    final ms = _animationClock.elapsedMilliseconds;
+    if (!_animatingAt(ms)) {
+      _stopAnimation();
+      return;
+    }
+    _animation ??= Timer.periodic(_frame, (_) => _tick());
+  }
+
+  void _tick() {
+    final ms = _animationClock.elapsedMilliseconds;
+    final animating = _animatingAt(ms);
+    // Último quadro (pino no destino, sem onda) é sempre desenhado.
+    if (_frameKey(ms) != _lastFrameKey) runInAction(() => _drawPins(ms));
+    if (!animating) _stopAnimation();
+  }
+
+  void _stopAnimation() {
+    _animation?.cancel();
+    _animation = null;
+  }
+
+  static double _distance(LatLng a, LatLng b) => const ll.Distance()
+      .as(ll.LengthUnit.Meter, ll.LatLng(a.latitude, a.longitude),
+          ll.LatLng(b.latitude, b.longitude));
 
   Marker _marker(
     TrajetoPonto ponto, {
@@ -582,10 +715,11 @@ abstract class TrajetoStoreBase with Store {
     required String title,
     String? snippet,
     double alpha = 1,
+    LatLng? position,
   }) {
     return Marker(
       markerId: MarkerId(id),
-      position: _latLng(ponto),
+      position: position ?? _latLng(ponto),
       icon: icon,
       anchor: anchor,
       alpha: alpha,
@@ -614,5 +748,59 @@ abstract class TrajetoStoreBase with Store {
   static String _age(Duration age) {
     if (age.inMinutes < 1) return 'Atualizado agora';
     return 'Atualizado há ${TrajetoFormat.duration(age)}';
+  }
+}
+
+/// Pino de um representante no tempo real, com o deslize e o destaque.
+class _RealTimePin {
+  _RealTimePin({
+    required this.key,
+    required this.ponto,
+    required this.label,
+    required this.title,
+    required this.snippet,
+    required this.stale,
+    required this.titleId,
+    required this.from,
+    required this.to,
+  });
+
+  final String key;
+  final TrajetoPonto ponto;
+  final String label;
+  final String title;
+  final String? snippet;
+  final bool stale;
+  final int titleId;
+
+  LatLng from;
+  final LatLng to;
+
+  /// Início do deslize/destaque no relógio da animação (ms). "Nunca" é um
+  /// literal negativo: `-1 << 30` vira positivo no Web (shift de 32 bits
+  /// sem sinal no JS) e deixava todos os pinos pulsando.
+  static const int _never = -1000000000;
+  int startMs = _never;
+  int highlightUntilMs = _never;
+
+  bool slidingAt(int ms, Duration slide) =>
+      slide > Duration.zero && ms - startMs < slide.inMilliseconds;
+
+  LatLng positionAt(int ms, Duration slide) {
+    if (!slidingAt(ms, slide)) return to;
+    final t = ((ms - startMs) / slide.inMilliseconds).clamp(0.0, 1.0);
+    final e = 1 - math.pow(1 - t, 3).toDouble(); // desacelera no fim
+    return LatLng(
+      from.latitude + (to.latitude - from.latitude) * e,
+      from.longitude + (to.longitude - from.longitude) * e,
+    );
+  }
+
+  /// Quadro da onda no instante [ms], ou `null` sem destaque.
+  int? frameAt(int ms, int frames) {
+    if (frames == 0 || ms >= highlightUntilMs) return null;
+    final elapsed = ms - startMs;
+    final pulse = TrajetoStoreBase._pulse.inMilliseconds;
+    return (elapsed % pulse) * frames ~/ pulse;
   }
 }

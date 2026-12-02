@@ -4,6 +4,14 @@
   "Localização atual dos representantes" em vez do ícone (fica com a cor
   primária quando ativo e quebra em duas linhas em telas estreitas). O texto
   pode ser trocado com `realTimeLabel`.
+- Tempo real: quando um representante muda de lugar o pino **desliza** até a
+  posição nova (`slideDuration`, 1,2 s) e **pulsa** com uma onda em volta por
+  alguns segundos (`highlightDuration`, 5 s). Com o mapa longe o deslocamento
+  é de poucos pixels; a onda mostra quem andou. Mudanças abaixo de 5 m
+  (ruído do GPS) não animam. `Duration.zero` desliga cada efeito.
+- Web: ícones criados com `BitmapDescriptor.bytes` com tamanho fixo (antes
+  `fromBytes`, que o plugin transformava num blob novo a cada atualização e
+  sem respeitar a âncora). No Android continua `fromBytes`.
 
 ## 0.2.0
 
