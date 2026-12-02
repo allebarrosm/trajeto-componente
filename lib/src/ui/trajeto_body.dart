@@ -3,6 +3,7 @@ import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:mobx/mobx.dart';
 import 'package:roteiro/roteiro.dart';
 
+import '../core/trajeto_format.dart';
 import 'store/trajeto_store.dart';
 
 /// Mapa do Trajeto, igual no Android (Gestão) e no Web (BackOffice).
@@ -22,6 +23,8 @@ class TrajetoBody extends StatefulWidget {
     this.showRealTimeButton = true,
     this.realTimeTooltip = 'Localização atual dos representantes',
     this.streetViewBuilder,
+    this.prefetchRealTime = true,
+    this.showSummary = true,
   });
 
   final TrajetoStore store;
@@ -40,6 +43,13 @@ class TrajetoBody extends StatefulWidget {
 
   final RoteiroStreetViewBuilder? streetViewBuilder;
 
+  /// Busca a localização atual em segundo plano ao abrir: o botão
+  /// "Localização atual" mostra os representantes na hora.
+  final bool prefetchRealTime;
+
+  /// Cartão com distância/duração/paradas do trajeto e o selo "Ao vivo".
+  final bool showSummary;
+
   @override
   State<TrajetoBody> createState() => _TrajetoBodyState();
 }
@@ -54,6 +64,12 @@ class _TrajetoBodyState extends State<TrajetoBody> {
     super.initState();
     _attachController();
     _listenFit();
+    _attachStore(widget.store);
+  }
+
+  void _attachStore(TrajetoStore store) {
+    store.attachView();
+    if (widget.prefetchRealTime) store.prefetchRealTime();
   }
 
   @override
@@ -66,6 +82,8 @@ class _TrajetoBodyState extends State<TrajetoBody> {
     if (oldWidget.store != widget.store) {
       _fitReaction?.call();
       _listenFit();
+      oldWidget.store.detachView();
+      _attachStore(widget.store);
     }
   }
 
@@ -95,6 +113,7 @@ class _TrajetoBodyState extends State<TrajetoBody> {
   @override
   void dispose() {
     _fitReaction?.call();
+    widget.store.detachView();
     if (_ownsController) _controller.dispose();
     super.dispose();
   }
@@ -132,9 +151,121 @@ class _TrajetoBodyState extends State<TrajetoBody> {
                 right: 0,
                 child: LinearProgressIndicator(minHeight: 3),
               ),
+            if (widget.showSummary)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 28,
+                child: Center(child: _Summary(store: store)),
+              ),
           ],
         );
       },
+    );
+  }
+}
+
+/// Selo do tempo real ou resumo do trajeto, sobre o mapa.
+class _Summary extends StatelessWidget {
+  const _Summary({required this.store});
+
+  final TrajetoStore store;
+
+  @override
+  Widget build(BuildContext context) {
+    return Observer(builder: (context) {
+      final List<Widget> items;
+      if (store.isRealTime) {
+        final at = store.atualizadoEm;
+        if (at == null) return const SizedBox.shrink();
+        items = [
+          _LiveDot(active: !store.refreshing),
+          Text('Ao vivo', style: _bold(context)),
+          Text('${store.pontos.length} representantes'),
+          Text(store.refreshing
+              ? 'atualizando...'
+              : 'atualizado às ${TrajetoFormat.clock(at)}'),
+        ];
+      } else {
+        final resumo = store.resumo;
+        if (resumo.isEmpty) return const SizedBox.shrink();
+        items = [
+          _Item(Icons.route, TrajetoFormat.distance(resumo.distanciaMetros)),
+          _Item(Icons.schedule, TrajetoFormat.duration(resumo.duracao)),
+          _Item(
+            Icons.pause_circle,
+            '${resumo.paradas.length} paradas'
+            '${resumo.paradas.isEmpty ? '' : ' (${TrajetoFormat.duration(resumo.tempoParado)})'}',
+          ),
+          Tooltip(
+            message: '${resumo.recebidos} recebidos, '
+                '${resumo.descartados} descartados (saltos de GPS/duplicados)',
+            child: _Item(Icons.place, '${resumo.pontos.length} pontos'),
+          ),
+        ];
+      }
+
+      final theme = Theme.of(context);
+      return Material(
+        elevation: 3,
+        color: theme.colorScheme.surface.withValues(alpha: 0.95),
+        borderRadius: BorderRadius.circular(20),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: DefaultTextStyle.merge(
+            style: theme.textTheme.bodySmall,
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: items,
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
+  static TextStyle? _bold(BuildContext context) => Theme.of(context)
+      .textTheme
+      .bodySmall
+      ?.copyWith(fontWeight: FontWeight.w600);
+}
+
+class _Item extends StatelessWidget {
+  const _Item(this.icon, this.label);
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 16, color: Theme.of(context).colorScheme.primary),
+        const SizedBox(width: 4),
+        Text(label),
+      ],
+    );
+  }
+}
+
+class _LiveDot extends StatelessWidget {
+  const _LiveDot({required this.active});
+
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 10,
+      height: 10,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: active ? Colors.red : Colors.red.withValues(alpha: 0.35),
+      ),
     );
   }
 }

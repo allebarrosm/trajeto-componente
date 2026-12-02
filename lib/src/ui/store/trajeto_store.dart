@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart' show Color, Colors, Offset;
 import 'package:flutter_floating_map_marker_titles_core/model/floating_marker_title_info.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
@@ -7,6 +10,8 @@ import 'package:mobx/mobx.dart';
 import '../../core/trajeto_filtro.dart';
 import '../../core/trajeto_format.dart';
 import '../../core/trajeto_ponto.dart';
+import '../../core/trajeto_processador.dart';
+import '../../data/trajeto_api.dart';
 import '../../data/trajeto_repository.dart';
 import 'trajeto_marker_factory.dart';
 
@@ -34,23 +39,41 @@ abstract class TrajetoStoreBase with Store {
   TrajetoStoreBase({
     required TrajetoRepository repository,
     TrajetoMarkerFactory? markerFactory,
+    this.processador = const TrajetoProcessador(),
     void Function(String message)? onError,
     void Function(String message)? onMessage,
     this.lineColor = Colors.blue,
     this.titleColor = const Color.fromARGB(255, 7, 66, 154),
+    this.autoRefresh = const Duration(seconds: 30),
+    this.staleAfter = const Duration(minutes: 30),
+    bool preloadIcons = true,
+    DateTime Function()? clock,
   })  : _repository = repository,
         markerFactory = markerFactory ?? TrajetoMarkerFactory(),
         _onError = onError ?? ((_) {}),
-        _onMessage = onMessage ?? ((_) {});
+        _onMessage = onMessage ?? ((_) {}),
+        _clock = clock ?? DateTime.now {
+    if (preloadIcons) unawaited(this.markerFactory.preload());
+  }
 
   final TrajetoRepository _repository;
   final TrajetoMarkerFactory markerFactory;
+  final TrajetoProcessador processador;
   final void Function(String message) _onError;
   final void Function(String message) _onMessage;
+  final DateTime Function() _clock;
+
+  /// Cor base da linha: o começo é mais claro e o fim mais escuro (a linha
+  /// escurece no sentido do deslocamento).
   final Color lineColor;
   final Color titleColor;
 
-  static const PolylineId polylineId = PolylineId('trajeto');
+  /// Intervalo da atualização automática do tempo real enquanto o mapa está
+  /// na tela. `null` desliga.
+  final Duration? autoRefresh;
+
+  /// Localização mais antiga que isso aparece apagada (sem sinal recente).
+  final Duration staleAfter;
 
   /// Mensagens mostradas ao usuário (públicas para teste e para o app).
   static const String semTrajeto =
@@ -59,6 +82,16 @@ abstract class TrajetoStoreBase with Store {
       'Nenhuma localização atual de representantes encontrada...';
 
   int _request = 0;
+
+  /// Última resposta do tempo real: reabrir o modo mostra na hora e atualiza
+  /// por trás.
+  List<TrajetoPonto>? _realTimeCache;
+  DateTime? _realTimeCacheAt;
+  Future<TrajetoResult<List<TrajetoPonto>>>? _realTimeInFlight;
+
+  Timer? _timer;
+  int _viewers = 0;
+  final Map<String, int> _titleIds = {};
 
   @observable
   TrajetoFiltro filtro = const TrajetoFiltro();
@@ -69,8 +102,22 @@ abstract class TrajetoStoreBase with Store {
   @observable
   bool loading = false;
 
+  /// Atualização automática do tempo real em andamento (sem barra de
+  /// carregamento: o mapa já está mostrando dados).
+  @observable
+  bool refreshing = false;
+
+  /// Pontos limpos do trajeto, ou a posição de cada representante.
   @observable
   ObservableList<TrajetoPonto> pontos = ObservableList<TrajetoPonto>();
+
+  /// Paradas, trechos, distância e duração do trajeto carregado.
+  @observable
+  TrajetoProcessado resumo = TrajetoProcessado.vazio;
+
+  /// Quando a localização atual foi recebida.
+  @observable
+  DateTime? atualizadoEm;
 
   @observable
   Set<Marker> markers = <Marker>{};
@@ -84,8 +131,8 @@ abstract class TrajetoStoreBase with Store {
   @observable
   TrajetoPonto? selected;
 
-  /// Incrementa sempre que um novo conjunto é plotado: o widget enquadra o
-  /// mapa ao ver a mudança (antes eram `toZoom`/`isChange`/`updateLocalization`).
+  /// Incrementa quando o mapa deve ser enquadrado no conjunto novo (não muda
+  /// nas atualizações automáticas, para não tirar o zoom do usuário).
   @observable
   int fitVersion = 0;
 
@@ -106,6 +153,8 @@ abstract class TrajetoStoreBase with Store {
 
   @action
   void clearSelection() => selected = null;
+
+  // ---------------------------------------------------------------- trajeto
 
   /// Carrega o trajeto do filtro (o informado ou o atual).
   ///
@@ -147,15 +196,36 @@ abstract class TrajetoStoreBase with Store {
     }
   }
 
+  // ------------------------------------------------------------- tempo real
+
+  /// Busca a localização atual em segundo plano, sem mexer no mapa. O app
+  /// chama ao abrir a tela: o botão "Localização atual" abre na hora.
+  Future<void> prefetchRealTime() async {
+    if (_realTimeCache != null) return;
+    final result = await _fetchRealTime();
+    if (result.isSuccess) _cacheRealTime(result.value!);
+  }
+
   /// Mostra a última localização de todos os representantes.
+  ///
+  /// Com cache (prefetch ou visita anterior) o mapa é desenhado na hora e
+  /// atualizado quando a resposta nova chega.
   @action
   Future<bool> loadRealTime() async {
     final request = ++_request;
     _reset(TrajetoModo.tempoReal);
+
+    final cached = _realTimeCache;
+    final showedCache = cached != null && cached.isNotEmpty;
+    if (showedCache) {
+      atualizadoEm = _realTimeCacheAt;
+      await _plotRealTime(cached, request, fit: true);
+      if (request != _request) return false;
+    }
     loading = true;
 
     try {
-      final result = await _repository.fetchUltimasLocalizacoes();
+      final result = await _fetchRealTime();
       if (request != _request) return false;
 
       if (!result.isSuccess) {
@@ -163,23 +233,49 @@ abstract class TrajetoStoreBase with Store {
         return false;
       }
 
-      final values = result.value!;
+      final values = _cacheRealTime(result.value!);
+      atualizadoEm = _realTimeCacheAt;
       if (values.isEmpty) {
+        runInAction(() {
+          pontos.clear();
+          markers = <Marker>{};
+          titles = const [];
+        });
         _onMessage(semLocalizacao);
         return true;
       }
 
-      await _plotRealTime(values, request);
+      await _plotRealTime(values, request, fit: !showedCache);
+      _syncTimer();
       return true;
     } finally {
       if (request == _request) loading = false;
     }
   }
 
+  /// Atualiza as posições sem limpar o mapa nem mudar o zoom. Chamado pelo
+  /// timer de [autoRefresh]; o app também pode chamar (ex.: puxar p/ baixo).
+  @action
+  Future<void> refreshRealTime() async {
+    if (!isRealTime || loading || _realTimeInFlight != null) return;
+    final request = _request;
+    refreshing = true;
+    try {
+      final result = await _fetchRealTime();
+      if (request != _request || !isRealTime) return;
+      // Falha silenciosa: o mapa continua com a última posição conhecida.
+      if (!result.isSuccess) return;
+      final values = _cacheRealTime(result.value!);
+      atualizadoEm = _realTimeCacheAt;
+      await _plotRealTime(values, request, fit: false);
+    } finally {
+      refreshing = false;
+    }
+  }
+
   /// Botão "Localização atual": liga o tempo real ou volta ao trajeto filtrado.
   @action
   Future<void> toggleRealTime() async {
-    // Tempo real ligado e sem filtro de trajeto: recarrega as posições.
     if (isRealTime && filtro.isValid) {
       await load();
     } else {
@@ -187,88 +283,293 @@ abstract class TrajetoStoreBase with Store {
     }
   }
 
+  /// O mapa entrou na tela: liga a atualização automática (se no tempo real).
+  void attachView() {
+    _viewers++;
+    _syncTimer();
+  }
+
+  /// O mapa saiu da tela: para de consultar a API.
+  void detachView() {
+    _viewers = math.max(0, _viewers - 1);
+    _syncTimer();
+  }
+
+  void dispose() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  void _syncTimer() {
+    final interval = autoRefresh;
+    final shouldRun = interval != null && _viewers > 0 && isRealTime;
+    if (!shouldRun) {
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    _timer ??= Timer.periodic(interval, (_) => refreshRealTime());
+  }
+
+  /// Uma consulta por vez: prefetch, abertura e timer reaproveitam a mesma.
+  Future<TrajetoResult<List<TrajetoPonto>>> _fetchRealTime() {
+    final inFlight = _realTimeInFlight;
+    if (inFlight != null) return inFlight;
+    final future = _repository.fetchUltimasLocalizacoes();
+    _realTimeInFlight = future;
+    return future.whenComplete(() {
+      if (identical(_realTimeInFlight, future)) _realTimeInFlight = null;
+    });
+  }
+
+  /// Fica só a captura mais recente de cada representante.
+  List<TrajetoPonto> _cacheRealTime(List<TrajetoPonto> values) {
+    final latest = <String, TrajetoPonto>{};
+    for (final ponto in values) {
+      final key = _agentKey(ponto.codRepres);
+      final current = latest[key];
+      final a = current?.dataHoraCaptura;
+      final b = ponto.dataHoraCaptura;
+      if (current == null || (a != null && b != null && b.isAfter(a))) {
+        latest[key] = ponto;
+      }
+    }
+    _realTimeCache = latest.values.toList(growable: false);
+    _realTimeCacheAt = _clock();
+    return _realTimeCache!;
+  }
+
+  static String _agentKey(String code) {
+    final trimmed = code.trim().replaceFirst(RegExp(r'^0+(?=.)'), '');
+    return trimmed.isEmpty ? code : trimmed;
+  }
+
   void _reset(TrajetoModo value) {
     modo = value;
     selected = null;
     pontos.clear();
+    resumo = TrajetoProcessado.vazio;
     markers = <Marker>{};
     polylines = <Polyline>{};
     titles = const [];
+    _syncTimer();
   }
 
+  // ---------------------------------------------------------------- desenho
+
   Future<void> _plotTrajeto(List<TrajetoPonto> values, int request) async {
-    final startIcon = await markerFactory.start;
-    final endIcon = await markerFactory.end;
-    final pointIcon = await markerFactory.point;
+    final processado = processador.processar(values);
+    final icons = await Future.wait([
+      markerFactory.start,
+      markerFactory.end,
+      markerFactory.point,
+      markerFactory.stop,
+    ]);
     if (request != _request) return;
+    final startIcon = icons[0];
+    final endIcon = icons[1];
+    final pointIcon = icons[2];
+    final stopIcon = icons[3];
+
+    final limpos = processado.pontos;
+    final inicio = processado.inicio!;
+    final fim = processado.fim!;
+    final total = limpos.length;
+    final ordem = Map<TrajetoPonto, int>.identity();
+    for (var i = 0; i < total; i++) {
+      ordem[limpos[i]] = i + 1;
+    }
+    final paradaEm = Map<TrajetoPonto, TrajetoParada>.identity();
+    for (final parada in processado.paradas) {
+      paradaEm[parada.ponto] = parada;
+    }
 
     final result = <Marker>{};
-    final last = values.length - 1;
-    for (var i = 0; i < values.length; i++) {
-      final ponto = values[i];
-      // Com um ponto só ele é o "fim" (onde o representante está).
-      final icon = i == last ? endIcon : (i == 0 ? startIcon : pointIcon);
-      final isEndpoint = i == 0 || i == last;
+
+    if (total > 1) {
+      result.add(_marker(
+        inicio,
+        id: 'trajeto_inicio',
+        icon: startIcon,
+        zIndex: 4,
+        anchor: const Offset(0.5, 1),
+        title: 'Início • ${_dateTime(inicio)}',
+        snippet: _paradaSnippet(paradaEm[inicio]) ?? _coords(inicio),
+      ));
+    }
+    result.add(_marker(
+      fim,
+      id: 'trajeto_fim',
+      icon: endIcon,
+      zIndex: 4,
+      anchor: const Offset(0.5, 1),
+      title: '${total > 1 ? 'Fim' : 'Posição'} • ${_dateTime(fim)}',
+      snippet: _paradaSnippet(paradaEm[fim]) ?? _coords(fim),
+    ));
+
+    for (var i = 0; i < processado.paradas.length; i++) {
+      final parada = processado.paradas[i];
+      if (identical(parada.ponto, inicio) || identical(parada.ponto, fim)) {
+        continue;
+      }
+      result.add(_marker(
+        parada.ponto,
+        id: 'trajeto_parada_$i',
+        icon: stopIcon,
+        zIndex: 3,
+        anchor: const Offset(0.5, 0.5),
+        title: 'Parada de ${TrajetoFormat.duration(parada.duracao)}',
+        snippet:
+            '${TrajetoFormat.clock(parada.inicio)} – ${TrajetoFormat.clock(parada.fim)}',
+      ));
+    }
+
+    for (final ponto in processado.marcadores) {
       result.add(_marker(
         ponto,
-        id: 'trajeto_${i}_${ponto.key}',
-        icon: icon,
-        zIndex: isEndpoint ? 2 : 1,
-        anchor: isEndpoint ? const Offset(0.5, 1) : const Offset(0.5, 0.5),
+        id: 'trajeto_ponto_${ordem[ponto]}',
+        icon: pointIcon,
+        zIndex: 1,
+        anchor: const Offset(0.5, 0.5),
+        title: _dateTime(ponto),
+        snippet: 'Ponto ${ordem[ponto]} de $total • ${_coords(ponto)}',
       ));
     }
 
     runInAction(() {
-      pontos.addAll(values);
+      pontos.addAll(limpos);
+      resumo = processado;
       markers = result;
-      polylines = values.length < 2
-          ? <Polyline>{}
-          : {
-              Polyline(
-                polylineId: polylineId,
-                color: lineColor,
-                width: 5,
-                points: [
-                  for (final ponto in values)
-                    LatLng(ponto.latitude, ponto.longitude),
-                ],
-              ),
-            };
+      polylines = _polylines(processado);
       fitVersion++;
     });
   }
 
-  Future<void> _plotRealTime(List<TrajetoPonto> values, int request) async {
+  /// Contorno branco + linha em degradê (clara no início, escura no fim) e
+  /// trechos sem sinal tracejados em cinza.
+  Set<Polyline> _polylines(TrajetoProcessado processado) {
+    final total = processado.pontos.length;
+    if (total < 2) return <Polyline>{};
+
+    final ordem = Map<TrajetoPonto, int>.identity();
+    for (var i = 0; i < total; i++) {
+      ordem[processado.pontos[i]] = i;
+    }
+    final startColor = Color.lerp(Colors.white, lineColor, 0.55)!;
+    final endColor = Color.lerp(lineColor, Colors.black, 0.45)!;
+    const segmentos = 12;
+    final porSegmento = math.max(2, (total / segmentos).ceil());
+
+    final result = <Polyline>{};
+    var n = 0;
+    for (final trecho in processado.trechos) {
+      final latLngs = [for (final p in trecho.pontos) _latLng(p)];
+      if (trecho.semSinal) {
+        // Tracejado montado com pedaços: `patterns` não funciona no Web.
+        for (final dash in _dashes(latLngs.first, latLngs.last)) {
+          result.add(Polyline(
+            polylineId: PolylineId('trajeto_sem_sinal_${n++}'),
+            points: dash,
+            color: Colors.grey.shade600,
+            width: 4,
+            zIndex: 1,
+          ));
+        }
+        continue;
+      }
+
+      result.add(Polyline(
+        polylineId: PolylineId('trajeto_contorno_${n++}'),
+        points: latLngs,
+        color: Colors.white.withValues(alpha: 0.85),
+        width: 8,
+        zIndex: 0,
+        jointType: JointType.round,
+        startCap: Cap.roundCap,
+        endCap: Cap.roundCap,
+      ));
+
+      // Pedaços consecutivos compartilham o ponto da emenda (sem falhas).
+      for (var a = 0; a < trecho.pontos.length - 1; a += porSegmento - 1) {
+        final b = math.min(a + porSegmento, trecho.pontos.length);
+        final meio = trecho.pontos[(a + b - 1) ~/ 2];
+        final t = (ordem[meio] ?? 0) / (total - 1);
+        result.add(Polyline(
+          polylineId: PolylineId('trajeto_linha_${n++}'),
+          points: latLngs.sublist(a, b),
+          color: Color.lerp(startColor, endColor, t)!,
+          width: 5,
+          zIndex: 2,
+          jointType: JointType.round,
+          startCap: Cap.roundCap,
+          endCap: Cap.roundCap,
+        ));
+      }
+    }
+    return result;
+  }
+
+  /// Reta [a] -> [b] em traços (um a cada ~150 m, entre 6 e 40).
+  static List<List<LatLng>> _dashes(LatLng a, LatLng b) {
+    final metros = TrajetoProcessador.distanciaMetros(
+      TrajetoPonto(codRepres: '', latitude: a.latitude, longitude: a.longitude),
+      TrajetoPonto(codRepres: '', latitude: b.latitude, longitude: b.longitude),
+    );
+    final partes = (metros / 150).round().clamp(6, 40);
+    LatLng at(double t) => LatLng(
+          a.latitude + (b.latitude - a.latitude) * t,
+          a.longitude + (b.longitude - a.longitude) * t,
+        );
+    return [
+      for (var i = 0; i < partes; i++) [at(i / partes), at((i + 0.6) / partes)],
+    ];
+  }
+
+  Future<void> _plotRealTime(
+    List<TrajetoPonto> values,
+    int request, {
+    required bool fit,
+  }) async {
     final icon = await markerFactory.realTime;
     if (request != _request) return;
 
+    final now = _clock();
     final result = <Marker>{};
     final newTitles = <FloatingMarkerTitleInfo>[];
-    for (var i = 0; i < values.length; i++) {
-      final ponto = values[i];
+    for (final ponto in values) {
+      final key = _agentKey(ponto.codRepres);
+      final captured = ponto.dataHoraCaptura;
+      final age = captured == null ? null : now.difference(captured);
+      final stale = age != null && age > staleAfter;
+      final name = ponto.nome?.trim();
+      final label = name == null || name.isEmpty ? ponto.codRepres : name;
+
+      // Id estável por representante: o mapa só move o pino, não recria.
       result.add(_marker(
         ponto,
-        id: 'agora_${ponto.codRepres}_$i',
+        id: 'agora_$key',
         icon: icon,
-        zIndex: 1,
+        zIndex: stale ? 1 : 2,
         anchor: const Offset(0.5, 1),
-        withCoordinates: false,
+        alpha: stale ? 0.5 : 1,
+        title: captured == null ? label : '$label • ${_dateTime(ponto)}',
+        snippet: age == null ? null : _age(age),
       ));
-      final name = ponto.nome?.trim();
       newTitles.add(FloatingMarkerTitleInfo(
-        // Determinístico (antes `Random().nextInt`, que podia colidir).
-        id: i,
-        title: name == null || name.isEmpty ? ponto.codRepres : name,
+        id: _titleIds.putIfAbsent(key, () => _titleIds.length),
+        title: label,
         color: titleColor,
         latLng: ll.LatLng(ponto.latitude, ponto.longitude),
       ));
     }
 
     runInAction(() {
-      pontos.addAll(values);
+      pontos
+        ..clear()
+        ..addAll(values);
       markers = result;
       titles = newTitles;
-      fitVersion++;
+      if (fit) fitVersion++;
     });
   }
 
@@ -278,26 +579,40 @@ abstract class TrajetoStoreBase with Store {
     required BitmapDescriptor icon,
     required int zIndex,
     required Offset anchor,
-    bool withCoordinates = true,
+    required String title,
+    String? snippet,
+    double alpha = 1,
   }) {
-    final date = ponto.dataHoraCaptura;
-    final title = [
-      if (!withCoordinates && (ponto.nome?.isNotEmpty ?? false)) ponto.nome!,
-      if (date != null) TrajetoFormat.dateTime(date),
-    ].join(' • ');
     return Marker(
       markerId: MarkerId(id),
-      position: LatLng(ponto.latitude, ponto.longitude),
+      position: _latLng(ponto),
       icon: icon,
       anchor: anchor,
+      alpha: alpha,
       zIndexInt: zIndex,
-      infoWindow: InfoWindow(
-        title: title.isEmpty ? null : title,
-        snippet: withCoordinates
-            ? 'Latitude: ${ponto.latitude}, Longitude: ${ponto.longitude}'
-            : null,
-      ),
+      infoWindow: InfoWindow(title: title, snippet: snippet),
       onTap: () => select(ponto),
     );
+  }
+
+  static LatLng _latLng(TrajetoPonto p) => LatLng(p.latitude, p.longitude);
+
+  static String _dateTime(TrajetoPonto p) {
+    final date = p.dataHoraCaptura;
+    return date == null ? '' : TrajetoFormat.dateTime(date);
+  }
+
+  static String _coords(TrajetoPonto p) =>
+      'Lat ${p.latitude.toStringAsFixed(6)}, Lon ${p.longitude.toStringAsFixed(6)}';
+
+  static String? _paradaSnippet(TrajetoParada? parada) {
+    if (parada == null) return null;
+    return 'Parado ${TrajetoFormat.duration(parada.duracao)} '
+        '(${TrajetoFormat.clock(parada.inicio)} – ${TrajetoFormat.clock(parada.fim)})';
+  }
+
+  static String _age(Duration age) {
+    if (age.inMinutes < 1) return 'Atualizado agora';
+    return 'Atualizado há ${TrajetoFormat.duration(age)}';
   }
 }

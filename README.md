@@ -45,16 +45,100 @@ agrupamento); o pacote não fala HTTP nem conhece token.
 
 ---
 
+## Tempo real
+
+- Ao abrir, o `TrajetoBody` já busca a localização atual em segundo plano
+  (`prefetchRealTime: true`); o botão **Localização atual** desenha na hora.
+- Com o mapa na tela, as posições são atualizadas a cada 30 s
+  (`TrajetoStore(autoRefresh: ...)`, `null` desliga) sem mexer no zoom. Ao
+  sair da tela (`dispose` do `TrajetoBody`), as consultas param.
+- Pino apagado = última captura há mais de 30 min (`staleAfter`).
+
+## Plotagem do trajeto
+
+O `TrajetoProcessador` (em `core`, testável sem Flutter) prepara os pontos:
+
+| Problema nos dados | O que aparece |
+|---|---|
+| Representante parado 40 min num cliente (40 pontos) | 1 ícone de **parada** com chegada/saída |
+| Salto de GPS de alguns km | descartado |
+| Ponto repetido (reenvio da fila) | descartado |
+| Buraco de captura > 20 min | trecho **tracejado cinza** (caminho real desconhecido) |
+| Centenas de pontos numa rua | linha por todos; marcador a cada 150 m |
+
+A linha vai do claro (início) ao escuro (fim) para mostrar o sentido. O cartão
+embaixo do mapa resume distância, duração, paradas e pontos. Os limites são
+parâmetros de `TrajetoProcessador(...)`, passado ao `TrajetoStore`.
+
+## Simulação
+
+`package:trajeto/simulacao.dart` traz o `TrajetoSimulador`, uma `TrajetoApi`
+em memória para teste e demonstração (não use em produção):
+
+```dart
+final store = TrajetoStore(
+  repository: TrajetoRepository(TrajetoSimulador()),
+);
+```
+
+- 13 representantes (códigos `101`–`113`) em SP e interior; o `113` não tem
+  GPS (testa o aviso "sem trajeto").
+- Dia de trabalho determinístico (mesmo representante + dia = mesmos pontos):
+  deslocamentos a 20–45 km/h, visitas, almoço e um buraco de sinal à tarde.
+- Com `ruido: true` (padrão), o que a API real manda: saltos de GPS,
+  duplicados, pares fora de ordem e coordenada ora `"-23,55"`, ora número.
+- `getUltimaLocalizacao` segue o relógio; fora do expediente o dia roda em
+  loop, para sempre haver gente andando.
+- `latencia`, `falhar` e `clock` para testar carregamento, erro e horário.
+
+### Cenário de intervalos de captura
+
+`TrajetoSimulador.intervalos()` cria 32 representantes na Grande SP, cada um
+mandando a posição num ritmo: **1 s, 2 s, 5 s, 10 s, 15 s, 20 s, 30 s, 45 s,
+1 min, 90 s, 2, 3, 4, 5, 7, 10, 12, 15, 20, 25, 30, 40, 45, 50 min, 1 h, 1h30,
+2, 3, 4, 6, 8 e 12 h**. O nome mostra o ritmo (`R01 · 1 s`, `R25 · 1 h`).
+
+- Todos rodam sem parar num circuito de quarteirões em volta da base, a
+  40 km/h (~11 m/s): o de 1 s anda na tela; os outros "pulam" quando vence o
+  intervalo deles.
+- `DataHoraCaptura` é o último múltiplo do intervalo, então quem manda de
+  hora em hora fica apagado (mais de 30 min sem posição).
+- Para ver o de 1 s andando, use `TrajetoStore(autoRefresh:
+  Duration(seconds: 1))`. No app de exemplo: menu **⋮ → Intervalos de
+  captura (1 s a 12 h)**.
+
+```dart
+final store = TrajetoStore(
+  repository: TrajetoRepository(TrajetoSimulador.intervalos()),
+  autoRefresh: const Duration(seconds: 1),
+);
+await store.loadRealTime();
+```
+
+### App de exemplo
+
+```bash
+cd example
+flutter pub get
+flutter run -d chrome
+```
+
+Para o mapa aparecer no Web, troque `sua_chave` em `example/web/index.html`
+por uma chave do Maps JavaScript API (não faça commit dela). No Android, ponha
+`MAPS_API_KEY=...` em `example/android/local.properties`.
+
 ## Estrutura
 
 ```
 lib/
-  core.dart     # TrajetoPonto, TrajetoFiltro, TrajetoHora, TrajetoFormat (sem Flutter)
+  core.dart     # TrajetoPonto, TrajetoFiltro, TrajetoHora, TrajetoFormat, TrajetoProcessador (sem Flutter)
   data.dart     # TrajetoApi (contrato de transporte) + TrajetoRepository
   ui.dart       # TrajetoStore, TrajetoMarkerFactory, TrajetoBody, TrajetoFilterFields
+  simulacao.dart # TrajetoSimulador (dados de teste)
   trajeto.dart  # barrel completo
 assets/images/  # place-green, place-red, place-blue1, track (iguais nos 2 apps)
-test/           # núcleo, repositório e store
+test/           # núcleo, processador, repositório, simulador e store
+example/        # app Web/Android com o simulador
 ```
 
 ## Como rodar
@@ -153,6 +237,6 @@ com `trajeto: {path: ../trajeto}`.
 |---|---|
 | Layout | igual no Android e no Web (o app só define o padding) |
 | Mapa | `RoteiroMap` do pacote `roteiro` |
-| Popup do ponto | `InfoWindow` nativo do marcador (data/hora + coordenada), como antes |
+| Popup do ponto | `InfoWindow` nativo do marcador (data/hora + coordenada), como antes; parada mostra chegada/saída |
 | Tamanho dos ícones | único: 48 (início/fim), 18 (pontos), 28 (tempo real) — ajustável em `TrajetoMarkerFactory` |
 | Grade/Excel do trajeto | não migrado: o `TrackDataSource` do BackOffice não estava ligado a nenhuma tela |

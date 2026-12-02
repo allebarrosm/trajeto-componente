@@ -71,6 +71,22 @@ mixin _$TrajetoStore on TrajetoStoreBase, Store {
     });
   }
 
+  late final _$refreshingAtom =
+      Atom(name: 'TrajetoStoreBase.refreshing', context: context);
+
+  @override
+  bool get refreshing {
+    _$refreshingAtom.reportRead();
+    return super.refreshing;
+  }
+
+  @override
+  set refreshing(bool value) {
+    _$refreshingAtom.reportWrite(value, super.refreshing, () {
+      super.refreshing = value;
+    });
+  }
+
   late final _$pontosAtom =
       Atom(name: 'TrajetoStoreBase.pontos', context: context);
 
@@ -84,6 +100,38 @@ mixin _$TrajetoStore on TrajetoStoreBase, Store {
   set pontos(ObservableList<TrajetoPonto> value) {
     _$pontosAtom.reportWrite(value, super.pontos, () {
       super.pontos = value;
+    });
+  }
+
+  late final _$resumoAtom =
+      Atom(name: 'TrajetoStoreBase.resumo', context: context);
+
+  @override
+  TrajetoProcessado get resumo {
+    _$resumoAtom.reportRead();
+    return super.resumo;
+  }
+
+  @override
+  set resumo(TrajetoProcessado value) {
+    _$resumoAtom.reportWrite(value, super.resumo, () {
+      super.resumo = value;
+    });
+  }
+
+  late final _$atualizadoEmAtom =
+      Atom(name: 'TrajetoStoreBase.atualizadoEm', context: context);
+
+  @override
+  DateTime? get atualizadoEm {
+    _$atualizadoEmAtom.reportRead();
+    return super.atualizadoEm;
+  }
+
+  @override
+  set atualizadoEm(DateTime? value) {
+    _$atualizadoEmAtom.reportWrite(value, super.atualizadoEm, () {
+      super.atualizadoEm = value;
     });
   }
 
@@ -183,6 +231,14 @@ mixin _$TrajetoStore on TrajetoStoreBase, Store {
     return _$loadRealTimeAsyncAction.run(() => super.loadRealTime());
   }
 
+  late final _$refreshRealTimeAsyncAction =
+      AsyncAction('TrajetoStoreBase.refreshRealTime', context: context);
+
+  @override
+  Future<void> refreshRealTime() {
+    return _$refreshRealTimeAsyncAction.run(() => super.refreshRealTime());
+  }
+
   late final _$toggleRealTimeAsyncAction =
       AsyncAction('TrajetoStoreBase.toggleRealTime', context: context);
 
@@ -233,7 +289,10 @@ mixin _$TrajetoStore on TrajetoStoreBase, Store {
 filtro: ${filtro},
 modo: ${modo},
 loading: ${loading},
+refreshing: ${refreshing},
 pontos: ${pontos},
+resumo: ${resumo},
+atualizadoEm: ${atualizadoEm},
 markers: ${markers},
 polylines: ${polylines},
 titles: ${titles},

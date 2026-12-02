@@ -19,4 +19,22 @@ class TrajetoFormat {
 
   /// `HH:mm`.
   static String time(int hour, int minute) => '${_two(hour)}:${_two(minute)}';
+
+  /// `HH:mm:ss`.
+  static String clock(DateTime value) =>
+      '${_two(value.hour)}:${_two(value.minute)}:${_two(value.second)}';
+
+  /// `850 m` / `12,4 km`.
+  static String distance(double meters) {
+    if (meters < 1000) return '${meters.round()} m';
+    final km = meters / 1000;
+    return '${km.toStringAsFixed(km < 100 ? 1 : 0).replaceAll('.', ',')} km';
+  }
+
+  /// `45 min` / `8h05`.
+  static String duration(Duration value) {
+    final minutes = value.inMinutes;
+    if (minutes < 60) return '$minutes min';
+    return '${minutes ~/ 60}h${_two(minutes % 60)}';
+  }
 }

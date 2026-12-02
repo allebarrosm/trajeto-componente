@@ -1,5 +1,7 @@
+import 'dart:typed_data' show ByteData;
 import 'dart:ui' as ui;
 
+import 'package:flutter/painting.dart' show Color;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
@@ -12,6 +14,8 @@ class TrajetoMarkerFactory {
     this.endpointSize = 48,
     this.pointSize = 18,
     this.realTimeSize = 28,
+    this.stopSize = 30,
+    this.stopColor = const Color(0xFFF57C00),
   });
 
   static const String startAsset =
@@ -30,12 +34,29 @@ class TrajetoMarkerFactory {
   /// Localização atual de cada representante.
   final int realTimeSize;
 
+  /// Parada (cliente, almoço): círculo laranja com o símbolo de pausa.
+  final int stopSize;
+  final Color stopColor;
+
   final Map<String, Future<BitmapDescriptor>> _cache = {};
 
   Future<BitmapDescriptor> get start => _load(startAsset, endpointSize);
   Future<BitmapDescriptor> get end => _load(endAsset, endpointSize);
   Future<BitmapDescriptor> get point => _load(pointAsset, pointSize);
   Future<BitmapDescriptor> get realTime => _load(realTimeAsset, realTimeSize);
+  Future<BitmapDescriptor> get stop =>
+      _cache.putIfAbsent('stop@$stopSize', () => _drawStop(stopSize));
+
+  /// Decodifica todos os ícones antes da primeira consulta: a primeira
+  /// plotagem (principalmente do tempo real) não espera mais por isso.
+  Future<void> preload() async {
+    try {
+      await Future.wait([start, end, point, realTime, stop]);
+    } catch (_) {
+      // Sem asset (ex.: teste): cada getter tenta de novo quando for usado.
+      _cache.clear();
+    }
+  }
 
   Future<BitmapDescriptor> _load(String asset, int size) {
     return _cache.putIfAbsent('$asset@$size', () => _loadIcon(asset, size));
@@ -57,6 +78,32 @@ class TrajetoMarkerFactory {
       throw StateError('Falha ao converter o ícone $asset');
     }
 
+    return _descriptor(bytes);
+  }
+
+  Future<BitmapDescriptor> _drawStop(int size) async {
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder);
+    final s = size.toDouble();
+    final center = ui.Offset(s / 2, s / 2);
+    canvas.drawCircle(
+        center, s / 2, ui.Paint()..color = const Color(0xFFFFFFFF));
+    canvas.drawCircle(center, s / 2 - 2.5, ui.Paint()..color = stopColor);
+    final bar = ui.Paint()..color = const Color(0xFFFFFFFF);
+    final w = s * 0.12;
+    final h = s * 0.38;
+    canvas.drawRect(
+        ui.Rect.fromLTWH(s / 2 - w * 1.6, s / 2 - h / 2, w, h), bar);
+    canvas.drawRect(
+        ui.Rect.fromLTWH(s / 2 + w * 0.6, s / 2 - h / 2, w, h), bar);
+    final image = await recorder.endRecording().toImage(size, size);
+    final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    if (bytes == null) throw StateError('Falha ao desenhar o ícone de parada');
+    return _descriptor(bytes);
+  }
+
+  BitmapDescriptor _descriptor(ByteData bytes) {
     // `BitmapDescriptor.bytes` só existe nas versões novas; `fromBytes` mantém
     // compatibilidade com google_maps_flutter 2.14 (mesma escolha do roteiro).
     // ignore: deprecated_member_use

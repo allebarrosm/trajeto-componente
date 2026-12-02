@@ -2,7 +2,7 @@ name: trajeto
 description: >-
   Componente compartilhado de Trajeto (trajeto do representante e localização
   atual em tempo real) para Gestão e BackOffice. Android e Web.
-version: 0.1.0
+version: 0.2.0
 publish_to: none
 
 environment:

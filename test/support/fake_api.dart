@@ -21,9 +21,15 @@ class FakeTrajetoApi implements TrajetoApi {
   /// Segura a resposta do trajeto até ser completado.
   Completer<void>? gate;
 
+  bool failUltima = false;
+
+  /// Segura a resposta da localização atual até ser completado.
+  Completer<void>? ultimaGate;
+
   Map<String, String>? lastTrajetoParams;
   Map<String, String>? lastUltimaParams;
   int trajetoCalls = 0;
+  int ultimaCalls = 0;
 
   @override
   Future<TrajetoResponse> getTrajeto(Map<String, String> params) async {
@@ -38,7 +44,11 @@ class FakeTrajetoApi implements TrajetoApi {
   @override
   Future<TrajetoResponse> getUltimaLocalizacao(
       Map<String, String> params) async {
+    ultimaCalls++;
     lastUltimaParams = params;
+    final waitFor = ultimaGate;
+    if (waitFor != null) await waitFor.future;
+    if (failUltima) return const TrajetoResponse.failure('falhou');
     return TrajetoResponse.ok(json.encode(ultimas));
   }
 }

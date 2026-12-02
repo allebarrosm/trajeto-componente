@@ -15,9 +15,19 @@ class _FakeIcons extends TrajetoMarkerFactory {
   @override
   Future<BitmapDescriptor> get point async => BitmapDescriptor.defaultMarker;
   @override
-  Future<BitmapDescriptor> get realTime async =>
-      BitmapDescriptor.defaultMarker;
+  Future<BitmapDescriptor> get realTime async => BitmapDescriptor.defaultMarker;
+  @override
+  Future<BitmapDescriptor> get stop async => BitmapDescriptor.defaultMarker;
 }
+
+/// Ponto [i] numa reta para leste, 500 m e 1 min de distância entre eles.
+Map<String, dynamic> andando(int i, {String cod = '849'}) => ponto(
+      i,
+      '08:${i.toString().padLeft(2, '0')}:00',
+      lat: -23.5,
+      lon: -46.6 + i * 0.005,
+      cod: cod,
+    );
 
 void main() {
   late FakeTrajetoApi api;
@@ -36,20 +46,87 @@ void main() {
       markerFactory: _FakeIcons(),
       onError: errors.add,
       onMessage: messages.add,
+      preloadIcons: false,
     );
   });
 
-  test('plota todos os pontos e a linha passa por todos', () async {
+  tearDown(() => store.dispose());
+
+  List<LatLng> linha() {
+    final partes = store.polylines
+        .where((p) => p.polylineId.value.startsWith('trajeto_linha_'))
+        .toList()
+      ..sort((a, b) => int.parse(a.polylineId.value.split('_').last)
+          .compareTo(int.parse(b.polylineId.value.split('_').last)));
+    final result = <LatLng>[];
+    for (final parte in partes) {
+      result.addAll(result.isEmpty ? parte.points : parte.points.skip(1));
+    }
+    return result;
+  }
+
+  test('a linha passa por todos os pontos; início e fim têm marcador',
+      () async {
     // Os apps antigos pulavam o penúltimo ponto (`i < length - 2`).
-    api.trajeto = [for (var i = 0; i < 5; i++) ponto(i, '0$i:00:00')];
+    api.trajeto = [for (var i = 0; i < 5; i++) andando(i)];
 
     expect(await store.load(filtro), isTrue);
 
     expect(store.modo, TrajetoModo.trajeto);
+    expect(linha(), hasLength(5));
+    final ids = store.markers.map((m) => m.markerId.value).toSet();
+    expect(ids, containsAll(['trajeto_inicio', 'trajeto_fim']));
+    // Pontos a 500 m: todos os intermediários ganham marcador.
     expect(store.markers, hasLength(5));
-    expect(store.polylines.single.points, hasLength(5));
     expect(store.fitVersion, 1);
     expect(store.loading, isFalse);
+  });
+
+  test('linha em degradê: escurece do início para o fim', () async {
+    api.trajeto = [for (var i = 0; i < 40; i++) andando(i)];
+    await store.load(filtro);
+    final partes = store.polylines
+        .where((p) => p.polylineId.value.startsWith('trajeto_linha_'))
+        .toList();
+    expect(partes.length, greaterThan(5));
+    expect(partes.map((p) => p.color).toSet().length, greaterThan(5));
+    expect(linha(), hasLength(40));
+    expect(store.polylines.any((p) => p.polylineId.value.contains('contorno')),
+        isTrue);
+  });
+
+  test('representante parado vira um marcador de parada, não uma bola',
+      () async {
+    api.trajeto = [
+      andando(0),
+      for (var m = 1; m <= 30; m++)
+        ponto(100 + m, '08:${m.toString().padLeft(2, '0')}:00',
+            lat: -23.5 + (m % 3) * 0.0001, lon: -46.595),
+      ponto(200, '08:40:00', lat: -23.5, lon: -46.58),
+    ];
+    await store.load(filtro);
+
+    expect(store.resumo.paradas, hasLength(1));
+    expect(
+      store.markers.where((m) => m.markerId.value.startsWith('trajeto_parada')),
+      hasLength(1),
+    );
+    expect(store.markers.length, lessThan(6));
+  });
+
+  test('sem sinal: trecho tracejado separado', () async {
+    api.trajeto = [
+      andando(0),
+      andando(1),
+      ponto(9, '09:30:00', lat: -23.5, lon: -46.5),
+      ponto(10, '09:31:00', lat: -23.5, lon: -46.495),
+    ];
+    await store.load(filtro);
+    final gap = store.polylines
+        .where((p) => p.polylineId.value.startsWith('trajeto_sem_sinal'));
+    // Tracejado em pedaços (funciona também no Web).
+    expect(gap.length, greaterThanOrEqualTo(6));
+    expect(gap.every((p) => p.points.length == 2), isTrue);
   });
 
   test('um ponto só: um marcador e nenhuma linha', () async {
@@ -72,7 +149,7 @@ void main() {
   });
 
   test('tocar no marcador seleciona o ponto para o Street View', () async {
-    api.trajeto = [ponto(1, '08:00:00'), ponto(2, '09:00:00')];
+    api.trajeto = [andando(1), andando(2)];
     await store.load(filtro);
     store.markers.first.onTap!();
     expect(store.streetViewCoord, isNotNull);
@@ -93,7 +170,7 @@ void main() {
   });
 
   test('desligar tempo real volta ao trajeto filtrado', () async {
-    api.trajeto = [ponto(1, '08:00:00'), ponto(2, '09:00:00')];
+    api.trajeto = [andando(1), andando(2)];
     api.ultimas = [ponto(9, '08:00:00', cod: '9', nome: 'Cris')];
     await store.load(filtro);
     await store.toggleRealTime();
@@ -105,7 +182,7 @@ void main() {
   });
 
   test('resposta antiga não sobrescreve a mais nova', () async {
-    api.trajeto = [ponto(1, '08:00:00'), ponto(2, '09:00:00')];
+    api.trajeto = [andando(1), andando(2)];
     api.gate = Completer<void>();
     final slow = store.load(filtro);
 
@@ -116,5 +193,116 @@ void main() {
 
     expect(store.isRealTime, isTrue);
     expect(store.markers, hasLength(1));
+  });
+
+  group('tempo real', () {
+    test('um pino por representante (fica a captura mais recente)', () async {
+      api.ultimas = [
+        ponto(1, '08:00:00', cod: '0000000001', nome: 'Ana'),
+        ponto(2, '09:00:00', cod: '1', nome: 'Ana', lon: '-46,7'),
+      ];
+      await store.loadRealTime();
+      expect(store.markers, hasLength(1));
+      expect(store.markers.single.position.longitude, -46.7);
+    });
+
+    test('prefetch: abrir o tempo real desenha na hora, sem esperar a API',
+        () async {
+      api.ultimas = [ponto(1, '08:00:00', cod: '1', nome: 'Ana')];
+      await store.prefetchRealTime();
+      expect(api.ultimaCalls, 1);
+      expect(store.markers, isEmpty); // prefetch não mexe no mapa
+
+      api.ultimaGate = Completer<void>();
+      final abrindo = store.loadRealTime();
+      await Future<void>.delayed(Duration.zero);
+      expect(store.markers, hasLength(1)); // do cache
+      expect(store.fitVersion, 1);
+
+      api.ultimaGate!.complete();
+      await abrindo;
+      expect(store.fitVersion, 1); // não reenquadra ao chegar a resposta
+    });
+
+    test('consultas simultâneas viram uma só', () async {
+      api.ultimas = [ponto(1, '08:00:00', cod: '1')];
+      api.ultimaGate = Completer<void>();
+      final a = store.prefetchRealTime();
+      final b = store.loadRealTime();
+      api.ultimaGate!.complete();
+      await Future.wait([a, b]);
+      expect(api.ultimaCalls, 1);
+      expect(store.markers, hasLength(1));
+    });
+
+    test('atualização move o pino (mesmo id) sem reenquadrar', () async {
+      api.ultimas = [ponto(1, '08:00:00', cod: '1', nome: 'Ana')];
+      await store.loadRealTime();
+      final id = store.markers.single.markerId;
+      final titleId = store.titles.single.id;
+
+      api.ultimas = [
+        ponto(1, '08:01:00', cod: '1', nome: 'Ana', lat: '-23,6'),
+      ];
+      await store.refreshRealTime();
+
+      expect(store.markers.single.markerId, id);
+      expect(store.markers.single.position.latitude, -23.6);
+      expect(store.titles.single.id, titleId);
+      expect(store.fitVersion, 1);
+      expect(store.refreshing, isFalse);
+    });
+
+    test('falha na atualização mantém as posições na tela', () async {
+      api.ultimas = [ponto(1, '08:00:00', cod: '1')];
+      await store.loadRealTime();
+      api.failUltima = true;
+      await store.refreshRealTime();
+      expect(store.markers, hasLength(1));
+      expect(errors, isEmpty);
+    });
+
+    test('localização antiga fica apagada', () async {
+      final relogio = DateTime(2026, 11, 30, 12);
+      store = TrajetoStore(
+        repository: TrajetoRepository(api),
+        markerFactory: _FakeIcons(),
+        preloadIcons: false,
+        clock: () => relogio,
+      );
+      api.ultimas = [
+        ponto(1, '11:55:00', cod: '1'),
+        ponto(2, '09:00:00', cod: '2'),
+      ];
+      await store.loadRealTime();
+      final alpha = {
+        for (final m in store.markers) m.markerId.value: m.alpha,
+      };
+      expect(alpha, {'agora_1': 1.0, 'agora_2': 0.5});
+    });
+
+    test('timer só roda com o mapa na tela e no tempo real', () async {
+      store = TrajetoStore(
+        repository: TrajetoRepository(api),
+        markerFactory: _FakeIcons(),
+        preloadIcons: false,
+        autoRefresh: const Duration(milliseconds: 20),
+      );
+      api.ultimas = [ponto(1, '08:00:00', cod: '1')];
+      await store.loadRealTime();
+      final calls = api.ultimaCalls;
+
+      await Future<void>.delayed(const Duration(milliseconds: 70));
+      expect(api.ultimaCalls, calls); // sem tela: não consulta
+
+      store.attachView();
+      await Future<void>.delayed(const Duration(milliseconds: 70));
+      expect(api.ultimaCalls, greaterThan(calls));
+
+      store.detachView();
+      final parado = api.ultimaCalls;
+      await Future<void>.delayed(const Duration(milliseconds: 70));
+      expect(api.ultimaCalls, parado);
+    });
   });
 }
