@@ -1,3 +1,10 @@
+## Não publicado
+
+- O botão de tempo real do `TrajetoBody` agora mostra o texto
+  "Localização atual dos representantes" em vez do ícone (fica com a cor
+  primária quando ativo e quebra em duas linhas em telas estreitas). O texto
+  pode ser trocado com `realTimeLabel`.
+
 ## 0.2.0
 
 ### Tempo real mais rápido

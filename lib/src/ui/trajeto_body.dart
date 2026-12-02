@@ -22,6 +22,7 @@ class TrajetoBody extends StatefulWidget {
     this.initialZoom = 5,
     this.showRealTimeButton = true,
     this.realTimeTooltip = 'Localização atual dos representantes',
+    this.realTimeLabel,
     this.streetViewBuilder,
     this.prefetchRealTime = true,
     this.showSummary = true,
@@ -37,9 +38,15 @@ class TrajetoBody extends StatefulWidget {
 
   final double initialZoom;
 
-  /// Botão "Localização atual" no canto superior esquerdo do mapa.
+  /// Botão "Localização atual dos representantes" no canto superior
+  /// esquerdo do mapa.
   final bool showRealTimeButton;
+
+  /// Texto do botão quando [realTimeLabel] não é informado.
   final String realTimeTooltip;
+
+  /// Texto do botão de tempo real (padrão: [realTimeTooltip]).
+  final String? realTimeLabel;
 
   final RoteiroStreetViewBuilder? streetViewBuilder;
 
@@ -135,15 +142,25 @@ class _TrajetoBodyState extends State<TrajetoBody> {
               clustering: widget.clustering,
               streetViewTarget: store.streetViewCoord,
               streetViewBuilder: widget.streetViewBuilder,
-              customButton: widget.showRealTimeButton
-                  ? RoteiroMapButton(
-                      icon: Icons.my_location,
-                      tooltip: widget.realTimeTooltip,
+            ),
+            if (widget.showRealTimeButton)
+              Positioned(
+                top: 12,
+                left: 12,
+                // Deixa livre o espaço dos botões do canto direito do mapa.
+                right: 176,
+                child: SafeArea(
+                  bottom: false,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: _RealTimeButton(
+                      label: widget.realTimeLabel ?? widget.realTimeTooltip,
                       active: store.isRealTime,
                       onTap: store.loading ? null : store.toggleRealTime,
-                    )
-                  : null,
-            ),
+                    ),
+                  ),
+                ),
+              ),
             if (store.loading)
               const Positioned(
                 top: 0,
@@ -265,6 +282,61 @@ class _LiveDot extends StatelessWidget {
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         color: active ? Colors.red : Colors.red.withValues(alpha: 0.35),
+      ),
+    );
+  }
+}
+
+/// Botão com texto para ligar/desligar a localização atual, no mesmo estilo
+/// dos botões redondos do mapa (fundo primário quando ativo).
+class _RealTimeButton extends StatelessWidget {
+  const _RealTimeButton({
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final background =
+        active ? scheme.primary : scheme.surface.withValues(alpha: 0.94);
+    final foreground = active ? scheme.onPrimary : scheme.onSurface;
+
+    return Semantics(
+      button: true,
+      toggled: active,
+      child: Material(
+        color: background,
+        elevation: 2,
+        shape: const StadiumBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 46),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+              child: Center(
+                widthFactor: 1,
+                child: Text(
+                  label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: foreground,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
