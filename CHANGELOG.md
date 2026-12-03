@@ -1,5 +1,9 @@
 ## Não publicado
 
+- Celular: ícones do mapa (início/fim, pontos, localização atual e a onda)
+  com o **dobro do tamanho** (`TrajetoMarkerFactory.mobileScale`). No Web
+  não muda.
+- Texto do botão de tempo real centralizado quando quebra em duas linhas.
 - Removidas as **paradas**: sem ícone laranja, popup de chegada/saída nem
   contagem no cartão de resumo. Saem `TrajetoParada`,
   `TrajetoProcessado.paradas`/`tempoParado` e `TrajetoMarkerFactory.stop`

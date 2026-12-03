@@ -17,7 +17,20 @@ class TrajetoMarkerFactory {
     this.realTimeSize = 28,
     this.highlightColor = const Color(0xFF1A73E8),
     this.highlightFrames = 10,
-  });
+    double? pixelRatio,
+  }) : pixelRatio = pixelRatio ?? (kIsWeb ? 1 : mobileScale);
+
+  /// No celular os ícones saem com o dobro do tamanho em pixels: o Android
+  /// mostra o bitmap em pixels físicos e, com o mesmo tamanho do Web, os
+  /// pinos ficavam pequenos demais na tela.
+  static const double mobileScale = 3;
+
+  /// Multiplicador do tamanho dos ícones (1 no Web, [mobileScale] no
+  /// celular).
+  final double pixelRatio;
+
+  /// Tamanho lógico -> pixels do bitmap.
+  int _px(num logical) => (logical * pixelRatio).round();
 
   static const String startAsset =
       'packages/trajeto/assets/images/place-green.png';
@@ -78,7 +91,7 @@ class TrajetoMarkerFactory {
   }
 
   Future<BitmapDescriptor> _loadIcon(String asset, int size) async {
-    final image = await _decode(asset, size);
+    final image = await _decode(asset, _px(size));
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
     image.dispose();
 
@@ -102,21 +115,24 @@ class TrajetoMarkerFactory {
   }
 
   Future<List<BitmapDescriptor>> _drawHighlight() async {
-    final pin = await _decode(realTimeAsset, realTimeSize);
+    final r = pixelRatio;
+    final pinPx = _px(realTimeSize);
+    final pin = await _decode(realTimeAsset, pinPx);
     try {
       // A onda cresce até o tamanho do pino em volta da ponta dele.
-      final size = realTimeSize * 2 + 8;
+      final logical = realTimeSize * 2 + 8;
+      final size = _px(logical);
       final s = size.toDouble();
       final center = ui.Offset(s / 2, s / 2);
-      const minRadius = 5.0;
-      final maxRadius = s / 2 - 1;
+      final minRadius = 5.0 * r;
+      final maxRadius = s / 2 - r;
       final frames = <BitmapDescriptor>[];
       for (var i = 0; i < highlightFrames; i++) {
         final t = i / highlightFrames;
         final recorder = ui.PictureRecorder();
         final canvas = ui.Canvas(recorder);
         // Base fixa: mantém o ponto marcado entre um pulso e outro.
-        canvas.drawCircle(center, 7,
+        canvas.drawCircle(center, 7 * r,
             ui.Paint()..color = highlightColor.withValues(alpha: 0.35));
         final radius = minRadius + (maxRadius - minRadius) * t;
         final alpha = 0.6 * (1 - t);
@@ -127,20 +143,19 @@ class TrajetoMarkerFactory {
           radius,
           ui.Paint()
             ..style = ui.PaintingStyle.stroke
-            ..strokeWidth = 2.5
+            ..strokeWidth = 2.5 * r
             ..color = highlightColor.withValues(alpha: alpha),
         );
         // Pino com a ponta no centro (mesmo lugar do mapa que o pino normal).
         canvas.drawImage(
-            pin, ui.Offset((s - realTimeSize) / 2, s / 2 - realTimeSize),
-            ui.Paint());
+            pin, ui.Offset((s - pinPx) / 2, s / 2 - pinPx), ui.Paint());
         final image = await recorder.endRecording().toImage(size, size);
         final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
         image.dispose();
         if (bytes == null) {
           throw StateError('Falha ao desenhar o destaque do pino');
         }
-        frames.add(_descriptor(bytes, size));
+        frames.add(_descriptor(bytes, logical));
       }
       return frames;
     } finally {
@@ -161,8 +176,8 @@ class TrajetoMarkerFactory {
         height: size.toDouble(),
       );
     }
-    // No Android o `fromBytes` mostra o bitmap no tamanho em pixels, como
-    // sempre foi no Gestão.
+    // No Android o `fromBytes` mostra o bitmap no tamanho em pixels físicos;
+    // os ícones já vêm desenhados com [pixelRatio] ([size] em pt).
     // ignore: deprecated_member_use
     return BitmapDescriptor.fromBytes(data);
   }

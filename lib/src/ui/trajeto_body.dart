@@ -322,6 +322,7 @@ class _RealTimeButton extends StatelessWidget {
                 child: Text(
                   label,
                   maxLines: 2,
+                  textAlign: TextAlign.center,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelLarge?.copyWith(
                     color: foreground,
