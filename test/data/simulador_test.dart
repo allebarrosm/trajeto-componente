@@ -34,7 +34,7 @@ void main() {
     expect(result.isSuccess, isTrue);
 
     final r = const TrajetoProcessador().processar(result.value!);
-    expect(r.paradas.length, greaterThanOrEqualTo(6)); // visitas + almoço
+    expect(r.pontos.length, lessThan(r.recebidos)); // visitas viram 1 ponto
     expect(r.trechos.where((t) => t.semSinal), isNotEmpty);
     expect(r.descartados, greaterThan(0)); // saltos/duplicados
     expect(r.distanciaMetros, greaterThan(10000));

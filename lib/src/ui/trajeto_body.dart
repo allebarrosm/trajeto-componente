@@ -54,7 +54,7 @@ class TrajetoBody extends StatefulWidget {
   /// "Localização atual" mostra os representantes na hora.
   final bool prefetchRealTime;
 
-  /// Cartão com distância/duração/paradas do trajeto e o selo "Ao vivo".
+  /// Cartão com distância/duração/pontos do trajeto e o selo "Ao vivo".
   final bool showSummary;
 
   @override
@@ -209,11 +209,6 @@ class _Summary extends StatelessWidget {
         items = [
           _Item(Icons.route, TrajetoFormat.distance(resumo.distanciaMetros)),
           _Item(Icons.schedule, TrajetoFormat.duration(resumo.duracao)),
-          _Item(
-            Icons.pause_circle,
-            '${resumo.paradas.length} paradas'
-            '${resumo.paradas.isEmpty ? '' : ' (${TrajetoFormat.duration(resumo.tempoParado)})'}',
-          ),
           Tooltip(
             message: '${resumo.recebidos} recebidos, '
                 '${resumo.descartados} descartados (saltos de GPS/duplicados)',

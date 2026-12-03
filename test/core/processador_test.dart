@@ -19,7 +19,6 @@ void main() {
     final r = processador.processar(pontos);
 
     expect(r.pontos, hasLength(6));
-    expect(r.paradas, isEmpty);
     expect(r.trechos.single.pontos, hasLength(6));
     expect(r.distanciaMetros, closeTo(2500, 30));
     expect(r.duracao, const Duration(minutes: 5));
@@ -49,7 +48,7 @@ void main() {
     expect(r.pontos, hasLength(2));
   });
 
-  test('vários pontos no mesmo lugar por 20 min viram uma parada', () {
+  test('vários pontos no mesmo lugar por 20 min viram um ponto só', () {
     final pontos = [
       p(0, leste: -1000),
       p(2),
@@ -59,19 +58,14 @@ void main() {
     ];
     final r = processador.processar(pontos);
 
-    expect(r.paradas, hasLength(1));
-    final parada = r.paradas.single;
-    expect(parada.duracao, const Duration(minutes: 20));
-    expect(parada.quantidade, 21);
-    // ida, parada (1 ponto), volta
+    // ida, lugar parado (1 ponto), volta
     expect(r.pontos, hasLength(3));
-    expect(r.pontos[1], same(parada.ponto));
+    expect(r.marcadores, isEmpty);
   });
 
-  test('parada curta não vira parada, mas o ruído some', () {
+  test('parado pouco tempo: o ruído some', () {
     final pontos = [p(0), p(1, leste: 2), p(2, leste: 3), p(3, leste: 600)];
     final r = processador.processar(pontos);
-    expect(r.paradas, isEmpty);
     expect(r.pontos, hasLength(2));
   });
 
@@ -116,7 +110,7 @@ void main() {
       p(42, leste: 600),
     ];
     final r = processador.processar(pontos);
-    expect(r.paradas, hasLength(1));
+    expect(r.pontos, hasLength(3));
     expect(r.trechos.where((t) => t.semSinal), isEmpty);
   });
 

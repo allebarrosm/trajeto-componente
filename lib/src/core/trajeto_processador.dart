@@ -2,24 +2,16 @@ import 'dart:math' as math;
 
 import 'trajeto_ponto.dart';
 
-/// Lugar onde o representante ficou parado (visita, almoço...).
-class TrajetoParada {
-  const TrajetoParada({
-    required this.ponto,
-    required this.inicio,
-    required this.fim,
-    required this.quantidade,
-  });
+/// Pontos parados no mesmo lugar, resumidos num só (uso interno: evita a
+/// "bola" de pontos e o falso trecho sem sinal na saída).
+class _Agrupado {
+  const _Agrupado(this.ponto, this.fim);
 
-  /// Centro dos pontos capturados durante a parada.
+  /// Centro dos pontos do grupo.
   final TrajetoPonto ponto;
-  final DateTime inicio;
+
+  /// Horário do último ponto do grupo (a saída do lugar).
   final DateTime fim;
-
-  /// Quantos pontos de GPS foram resumidos nesta parada.
-  final int quantidade;
-
-  Duration get duracao => fim.difference(inicio);
 }
 
 /// Pedaço contínuo da linha. [semSinal] liga dois pontos separados por um
@@ -37,7 +29,6 @@ class TrajetoProcessado {
   const TrajetoProcessado({
     required this.pontos,
     required this.marcadores,
-    required this.paradas,
     required this.trechos,
     required this.descartados,
     required this.distanciaMetros,
@@ -47,7 +38,6 @@ class TrajetoProcessado {
   static const vazio = TrajetoProcessado(
     pontos: [],
     marcadores: [],
-    paradas: [],
     trechos: [],
     descartados: 0,
     distanciaMetros: 0,
@@ -57,11 +47,10 @@ class TrajetoProcessado {
   /// Pontos limpos, em ordem cronológica (a linha passa por todos).
   final List<TrajetoPonto> pontos;
 
-  /// Pontos intermediários que viram marcador (espaçados; início, fim e
-  /// paradas têm marcador próprio).
+  /// Pontos intermediários que viram marcador (espaçados; início e fim têm
+  /// marcador próprio).
   final List<TrajetoPonto> marcadores;
 
-  final List<TrajetoParada> paradas;
   final List<TrajetoTrecho> trechos;
 
   /// Pontos que vieram da API.
@@ -82,16 +71,13 @@ class TrajetoProcessado {
     return b.difference(a);
   }
 
-  Duration get tempoParado =>
-      paradas.fold(Duration.zero, (total, p) => total + p.duracao);
-
   bool get isEmpty => pontos.isEmpty;
 }
 
 /// Limpa e organiza os pontos de GPS para o desenho do trajeto.
 ///
 /// Os apps antigos plotavam cada ponto cru: um representante parado 40 min
-/// num cliente virava uma "bola" de 40 marcadores, um salto de GPS de 3 km
+/// num cliente virava uma "bola" de 40 marcadores (aqui viram um ponto só), um salto de GPS de 3 km
 /// riscava o mapa e um buraco de sinal virava uma reta como se fosse caminho.
 ///
 /// É Dart puro (sem Flutter) para ser testado isolado.
@@ -109,7 +95,7 @@ class TrajetoProcessador {
   /// mesmo lugar (o GPS parado "passeia" alguns metros).
   final double raioParadaMetros;
 
-  /// Tempo no mesmo lugar para virar parada.
+  /// Tempo no mesmo lugar para os pontos virarem um só.
   final Duration tempoMinimoParada;
 
   /// Acima disso o ponto é considerado salto de GPS (se o seguinte voltar
@@ -131,9 +117,9 @@ class TrajetoProcessador {
     if (pontos.isEmpty) return TrajetoProcessado.vazio;
 
     final semSaltos = _removerSaltos(_removerDuplicados(pontos));
-    final (limpos, paradas) = _agruparParadas(semSaltos);
+    final (limpos, agrupados) = _agruparParados(semSaltos);
     final fimParada = Map<TrajetoPonto, DateTime>.identity()
-      ..addEntries(paradas.map((p) => MapEntry(p.ponto, p.fim)));
+      ..addEntries(agrupados.map((p) => MapEntry(p.ponto, p.fim)));
     final trechos = _trechos(limpos, fimParada);
 
     var distancia = 0.0;
@@ -143,8 +129,7 @@ class TrajetoProcessador {
 
     return TrajetoProcessado(
       pontos: limpos,
-      marcadores: _marcadores(limpos, paradas),
-      paradas: paradas,
+      marcadores: _marcadores(limpos, agrupados),
       trechos: trechos,
       recebidos: pontos.length,
       descartados: pontos.length - semSaltos.length,
@@ -199,11 +184,11 @@ class TrajetoProcessador {
         math.max(ida, volta) > velocidadeMaximaKmh / 3;
   }
 
-  (List<TrajetoPonto>, List<TrajetoParada>) _agruparParadas(
+  (List<TrajetoPonto>, List<_Agrupado>) _agruparParados(
     List<TrajetoPonto> pontos,
   ) {
     final limpos = <TrajetoPonto>[];
-    final paradas = <TrajetoParada>[];
+    final paradas = <_Agrupado>[];
 
     var i = 0;
     while (i < pontos.length) {
@@ -224,12 +209,7 @@ class TrajetoProcessador {
         final centro = _centro(grupo);
         // Entra e sai do mesmo ponto: a linha fica limpa no lugar da "bola".
         limpos.add(centro);
-        paradas.add(TrajetoParada(
-          ponto: centro,
-          inicio: inicio,
-          fim: fim,
-          quantidade: grupo.length,
-        ));
+        paradas.add(_Agrupado(centro, fim));
       } else {
         for (final p in grupo) {
           if (limpos.isEmpty ||
@@ -251,8 +231,8 @@ class TrajetoProcessador {
     return (limpos, paradas);
   }
 
-  /// [fimParada]: o ponto de uma parada carrega o horário de chegada; o
-  /// buraco de sinal conta a partir da saída.
+  /// [fimParada]: o ponto agrupado carrega o horário de chegada; o buraco
+  /// de sinal conta a partir da saída.
   List<TrajetoTrecho> _trechos(
     List<TrajetoPonto> pontos,
     Map<TrajetoPonto, DateTime> fimParada,
@@ -283,7 +263,7 @@ class TrajetoProcessador {
 
   List<TrajetoPonto> _marcadores(
     List<TrajetoPonto> pontos,
-    List<TrajetoParada> paradas,
+    List<_Agrupado> paradas,
   ) {
     if (pontos.length < 3) return const [];
     final emParada = Set<TrajetoPonto>.identity()

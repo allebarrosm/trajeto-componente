@@ -60,14 +60,14 @@ O `TrajetoProcessador` (em `core`, testável sem Flutter) prepara os pontos:
 
 | Problema nos dados | O que aparece |
 |---|---|
-| Representante parado 40 min num cliente (40 pontos) | 1 ícone de **parada** com chegada/saída |
+| Representante parado 40 min num cliente (40 pontos) | 1 ponto só na linha (sem "bola") |
 | Salto de GPS de alguns km | descartado |
 | Ponto repetido (reenvio da fila) | descartado |
 | Buraco de captura > 20 min | trecho **tracejado cinza** (caminho real desconhecido) |
 | Centenas de pontos numa rua | linha por todos; marcador a cada 150 m |
 
 A linha vai do claro (início) ao escuro (fim) para mostrar o sentido. O cartão
-embaixo do mapa resume distância, duração, paradas e pontos. Os limites são
+embaixo do mapa resume distância, duração e pontos. Os limites são
 parâmetros de `TrajetoProcessador(...)`, passado ao `TrajetoStore`.
 
 ## Simulação
@@ -237,6 +237,6 @@ com `trajeto: {path: ../trajeto}`.
 |---|---|
 | Layout | igual no Android e no Web (o app só define o padding) |
 | Mapa | `RoteiroMap` do pacote `roteiro` |
-| Popup do ponto | `InfoWindow` nativo do marcador (data/hora + coordenada), como antes; parada mostra chegada/saída |
+| Popup do ponto | `InfoWindow` nativo do marcador (data/hora + coordenada), como antes |
 | Tamanho dos ícones | único: 48 (início/fim), 18 (pontos), 28 (tempo real) — ajustável em `TrajetoMarkerFactory` |
 | Grade/Excel do trajeto | não migrado: o `TrackDataSource` do BackOffice não estava ligado a nenhuma tela |

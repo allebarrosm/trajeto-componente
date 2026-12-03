@@ -15,8 +15,6 @@ class TrajetoMarkerFactory {
     this.endpointSize = 48,
     this.pointSize = 18,
     this.realTimeSize = 28,
-    this.stopSize = 30,
-    this.stopColor = const Color(0xFFF57C00),
     this.highlightColor = const Color(0xFF1A73E8),
     this.highlightFrames = 10,
   });
@@ -37,10 +35,6 @@ class TrajetoMarkerFactory {
   /// Localização atual de cada representante.
   final int realTimeSize;
 
-  /// Parada (cliente, almoço): círculo laranja com o símbolo de pausa.
-  final int stopSize;
-  final Color stopColor;
-
   /// Onda que pulsa em volta do pino que acabou de mudar de posição.
   final Color highlightColor;
 
@@ -58,8 +52,6 @@ class TrajetoMarkerFactory {
   Future<BitmapDescriptor> get end => _load(endAsset, endpointSize);
   Future<BitmapDescriptor> get point => _load(pointAsset, pointSize);
   Future<BitmapDescriptor> get realTime => _load(realTimeAsset, realTimeSize);
-  Future<BitmapDescriptor> get stop =>
-      _cache.putIfAbsent('stop@$stopSize', () => _drawStop(stopSize));
 
   /// Pino da localização atual com uma onda em volta, em [highlightFrames]
   /// quadros (da onda pequena e forte à grande e apagada). Usado por alguns
@@ -72,7 +64,7 @@ class TrajetoMarkerFactory {
   /// plotagem (principalmente do tempo real) não espera mais por isso.
   Future<void> preload() async {
     try {
-      await Future.wait([start, end, point, realTime, stop]);
+      await Future.wait([start, end, point, realTime]);
       await realTimeHighlight;
     } catch (_) {
       // Sem asset (ex.: teste): cada getter tenta de novo quando for usado.
@@ -154,28 +146,6 @@ class TrajetoMarkerFactory {
     } finally {
       pin.dispose();
     }
-  }
-
-  Future<BitmapDescriptor> _drawStop(int size) async {
-    final recorder = ui.PictureRecorder();
-    final canvas = ui.Canvas(recorder);
-    final s = size.toDouble();
-    final center = ui.Offset(s / 2, s / 2);
-    canvas.drawCircle(
-        center, s / 2, ui.Paint()..color = const Color(0xFFFFFFFF));
-    canvas.drawCircle(center, s / 2 - 2.5, ui.Paint()..color = stopColor);
-    final bar = ui.Paint()..color = const Color(0xFFFFFFFF);
-    final w = s * 0.12;
-    final h = s * 0.38;
-    canvas.drawRect(
-        ui.Rect.fromLTWH(s / 2 - w * 1.6, s / 2 - h / 2, w, h), bar);
-    canvas.drawRect(
-        ui.Rect.fromLTWH(s / 2 + w * 0.6, s / 2 - h / 2, w, h), bar);
-    final image = await recorder.endRecording().toImage(size, size);
-    final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-    image.dispose();
-    if (bytes == null) throw StateError('Falha ao desenhar o ícone de parada');
-    return _descriptor(bytes, size);
   }
 
   BitmapDescriptor _descriptor(ByteData bytes, int size) {

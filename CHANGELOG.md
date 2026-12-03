@@ -1,5 +1,10 @@
 ## Não publicado
 
+- Removidas as **paradas**: sem ícone laranja, popup de chegada/saída nem
+  contagem no cartão de resumo. Saem `TrajetoParada`,
+  `TrajetoProcessado.paradas`/`tempoParado` e `TrajetoMarkerFactory.stop`
+  (`stopSize`/`stopColor`). Pontos parados no mesmo lugar continuam
+  virando um ponto só na linha.
 - O botão de tempo real do `TrajetoBody` agora mostra o texto
   "Localização atual dos representantes" em vez do ícone (fica com a cor
   primária quando ativo e quebra em duas linhas em telas estreitas). O texto

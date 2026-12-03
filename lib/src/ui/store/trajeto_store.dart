@@ -135,7 +135,7 @@ abstract class TrajetoStoreBase with Store {
   @observable
   ObservableList<TrajetoPonto> pontos = ObservableList<TrajetoPonto>();
 
-  /// Paradas, trechos, distância e duração do trajeto carregado.
+  /// Trechos, distância e duração do trajeto carregado.
   @observable
   TrajetoProcessado resumo = TrajetoProcessado.vazio;
 
@@ -392,13 +392,11 @@ abstract class TrajetoStoreBase with Store {
       markerFactory.start,
       markerFactory.end,
       markerFactory.point,
-      markerFactory.stop,
     ]);
     if (request != _request) return;
     final startIcon = icons[0];
     final endIcon = icons[1];
     final pointIcon = icons[2];
-    final stopIcon = icons[3];
 
     final limpos = processado.pontos;
     final inicio = processado.inicio!;
@@ -407,10 +405,6 @@ abstract class TrajetoStoreBase with Store {
     final ordem = Map<TrajetoPonto, int>.identity();
     for (var i = 0; i < total; i++) {
       ordem[limpos[i]] = i + 1;
-    }
-    final paradaEm = Map<TrajetoPonto, TrajetoParada>.identity();
-    for (final parada in processado.paradas) {
-      paradaEm[parada.ponto] = parada;
     }
 
     final result = <Marker>{};
@@ -423,7 +417,7 @@ abstract class TrajetoStoreBase with Store {
         zIndex: 4,
         anchor: const Offset(0.5, 1),
         title: 'Início • ${_dateTime(inicio)}',
-        snippet: _paradaSnippet(paradaEm[inicio]) ?? _coords(inicio),
+        snippet: _coords(inicio),
       ));
     }
     result.add(_marker(
@@ -433,25 +427,8 @@ abstract class TrajetoStoreBase with Store {
       zIndex: 4,
       anchor: const Offset(0.5, 1),
       title: '${total > 1 ? 'Fim' : 'Posição'} • ${_dateTime(fim)}',
-      snippet: _paradaSnippet(paradaEm[fim]) ?? _coords(fim),
+      snippet: _coords(fim),
     ));
-
-    for (var i = 0; i < processado.paradas.length; i++) {
-      final parada = processado.paradas[i];
-      if (identical(parada.ponto, inicio) || identical(parada.ponto, fim)) {
-        continue;
-      }
-      result.add(_marker(
-        parada.ponto,
-        id: 'trajeto_parada_$i',
-        icon: stopIcon,
-        zIndex: 3,
-        anchor: const Offset(0.5, 0.5),
-        title: 'Parada de ${TrajetoFormat.duration(parada.duracao)}',
-        snippet:
-            '${TrajetoFormat.clock(parada.inicio)} – ${TrajetoFormat.clock(parada.fim)}',
-      ));
-    }
 
     for (final ponto in processado.marcadores) {
       result.add(_marker(
@@ -738,12 +715,6 @@ abstract class TrajetoStoreBase with Store {
 
   static String _coords(TrajetoPonto p) =>
       'Lat ${p.latitude.toStringAsFixed(6)}, Lon ${p.longitude.toStringAsFixed(6)}';
-
-  static String? _paradaSnippet(TrajetoParada? parada) {
-    if (parada == null) return null;
-    return 'Parado ${TrajetoFormat.duration(parada.duracao)} '
-        '(${TrajetoFormat.clock(parada.inicio)} – ${TrajetoFormat.clock(parada.fim)})';
-  }
 
   static String _age(Duration age) {
     if (age.inMinutes < 1) return 'Atualizado agora';

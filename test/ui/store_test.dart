@@ -17,7 +17,6 @@ class _FakeIcons extends TrajetoMarkerFactory {
   @override
   Future<BitmapDescriptor> get realTime async => BitmapDescriptor.defaultMarker;
   @override
-  Future<BitmapDescriptor> get stop async => BitmapDescriptor.defaultMarker;
   @override
   Future<List<BitmapDescriptor>> get realTimeHighlight async => [
         for (var i = 0; i < 4; i++)
@@ -100,7 +99,7 @@ void main() {
         isTrue);
   });
 
-  test('representante parado vira um marcador de parada, não uma bola',
+  test('representante parado vira um ponto só, sem marcador de parada',
       () async {
     api.trajeto = [
       andando(0),
@@ -111,10 +110,10 @@ void main() {
     ];
     await store.load(filtro);
 
-    expect(store.resumo.paradas, hasLength(1));
+    expect(store.resumo.pontos, hasLength(3));
     expect(
       store.markers.where((m) => m.markerId.value.startsWith('trajeto_parada')),
-      hasLength(1),
+      isEmpty,
     );
     expect(store.markers.length, lessThan(6));
   });
